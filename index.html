@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GIDS Mission Control</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a1a;display:flex;flex-direction:column;align-items:center;min-height:100vh;font-family:'Segoe UI',Arial,sans-serif;color:#fff;overflow-x:hidden;overflow-y:auto;-webkit-user-select:none;user-select:none}
+#ui{width:720px;max-width:100vw;display:flex;justify-content:space-between;padding:8px 14px;font-size:15px;background:#1a1a2e;border-bottom:2px solid #c8102e}
+#game-wrapper{position:relative;width:720px;max-width:100vw;background:#12122a;border:2px solid #c8102e;border-top:none;overflow:hidden}
+canvas{display:block;width:100%;height:auto;touch-action:none}
+#start-screen{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(180deg,#0a0a2a 0%,#1a1a3a 100%);z-index:10;cursor:pointer;gap:16px;padding:30px}
+#start-screen h1{font-size:32px;color:#c8102e;letter-spacing:2px}
+#start-screen h2{font-size:16px;color:#ffcc00;font-weight:normal}
+#start-screen p{font-size:13px;color:#aaa;text-align:center;max-width:500px;line-height:1.6}
+#start-screen .start-hint{color:#fff;font-size:15px;margin-top:12px}
+.hidden{display:none!important}
+#mobile-controls{width:720px;max-width:100vw;display:none;background:#1a1a2e;padding:8px;border:2px solid #c8102e;border-top:none}
+#mobile-controls button{padding:10px 14px;font-size:13px;font-weight:bold;border:2px solid #c8102e;border-radius:6px;background:#2a2a4a;color:#fff;cursor:pointer;touch-action:manipulation;margin:3px}
+#mobile-controls button.action-btn{background:#c8102e;border-color:#ff3355}
+@media(max-width:740px){#mobile-controls{display:block}}
+</style>
+</head>
+<body>
+<div id="ui">
+<span>SCORE: <span id="score">0</span></span>
+<span>LEVEL: <span id="level">1</span></span>
+<span>⏱ <span id="timer">90</span>s</span>
+<span>ERRORS: <span id="errors">0</span>/3</span>
+</div>
+<div id="game-wrapper">
+<canvas id="game" width="720" height="540"></canvas>
+<div id="start-screen">
+<h1>✈ GIDS MISSION CONTROL</h1>
+<h2>Gate Information Display Screens</h2>
+<p>Incoming requests need your attention. Process each GIDS ticket through the correct steps: Upload Assets → Validate URLs → Determine AdScreen → Create Rules → Build Pages → Update Audit → Publish Parent → Validate JSON → Clear Caches → Test in Simulator.</p>
+<p>Get the order wrong and the gate screens go dark. Miss too many and it's game over.</p>
+<p class="start-hint">Click or tap to start</p>
+</div>
+</div>
+<div id="mobile-controls">
+<button onclick="mobileSelect(-1)">◄ Prev Step</button>
+<button onclick="mobileSelect(1)">Next Step ►</button>
+<button class="action-btn" onclick="mobileConfirm()">✓ Confirm</button>
+<button onclick="mobileSkipGotcha()">⚠ Flag Issue</button>
+</div>
+</body>
+<script>
+// ===== GAME DATA =====
+const STEPS=[
+    {id:0,name:'Upload Assets',short:'UPLOAD',icon:'📤',desc:'Upload JPGs/MP4s to DAM in month subfolder'},
+    {id:1,name:'Validate URLs',short:'VALIDATE',icon:'🔗',desc:'Check direct URLs for Access Denied errors'},
+    {id:2,name:'Determine AdScreen',short:'ADSCREEN',icon:'🖥',desc:'Find AdScreen position in Playlist Appendix'},
+    {id:3,name:'Create Rules',short:'RULES',icon:'⚙',desc:'Create rules under /etc/segmentation/delta/gms'},
+    {id:4,name:'Build Pages',short:'PAGES',icon:'📄',desc:'Create page, add image, assign rule in Advanced'},
+    {id:5,name:'Update Audit',short:'AUDIT',icon:'📊',desc:'Update the audit spreadsheet immediately'},
+    {id:6,name:'Publish Parent',short:'PARENT',icon:'📁',desc:'Publish MonthlyAds parent folder'},
+    {id:7,name:'Validate JSON',short:'JSON',icon:'🔍',desc:'Check getteaserlist.json for teaserPath + conditions'},
+    {id:8,name:'Clear Caches',short:'CACHE',icon:'🗑',desc:'Flush content/campaign cache via GitLab'},
+    {id:9,name:'Test Simulator',short:'TEST',icon:'✅',desc:'Confirm in SI/Prod simulator or Postman'},
+];
+
+const GOTCHAS=[
+    {text:'Filename has spaces: "Summer Promo GIDS.jpg"',answer:'flag',explain:'Filenames must have no spaces.'},
+    {text:'Image is 1920x1080 for Boarding Mode',answer:'flag',explain:'Boarding Mode needs 1920x960 (banner).'},
+    {text:'Image is 1920x960 for Idle Mode',answer:'flag',explain:'Idle Mode needs 1920x1080 (no banner).'},
+    {text:'Using flightNo in rule for arrival gate',answer:'flag',explain:'Arrivals are real-time only. Don\'t use flightNo.'},
+    {text:'Running Campaign + Content cache flush simultaneously on PRD',answer:'flag',explain:'Only one cache flush type per environment at a time.'},
+    {text:'Video file is 12MB MP4',answer:'flag',explain:'Videos must be under 5MB.'},
+    {text:'Page published but rule not assigned in Properties → Advanced',answer:'flag',explain:'Page won\'t display without a rule in Advanced.'},
+    {text:'Changed simulator URL to check another gate',answer:'flag',explain:'DO NOT change simulator URLs or it will mess up an airport PC.'},
+    {text:'Image is 1920x1080 for Idle Mode',answer:'ok',explain:'Correct size for Idle (without banner).'},
+    {text:'Image is 1920x960 for Boarding Mode',answer:'ok',explain:'Correct size for Boarding (with banner).'},
+    {text:'Filename: "Espresso-Martini-GIDS_1920x960.jpg"',answer:'ok',explain:'No spaces, correct format.'},
+    {text:'Using origin + destination in Departure rule',answer:'ok',explain:'Valid parameters for Departure mode.'},
+    {text:'Video is 4.8MB, 16x9, MP4',answer:'ok',explain:'Meets all video requirements.'},
+    {text:'Cleared cache, test failed, clearing again',answer:'ok',explain:'Correct troubleshooting: re-flush if testing fails.'},
+];
+
+const REQUEST_TYPES=[
+    {type:'Monthly Idle Ad',mode:'Idle',desc:'New monthly marketing campaign for Idle rotation'},
+    {type:'Departure Screen',mode:'Departure',desc:'Targeted operational screen for Departure mode'},
+    {type:'Boarding Screen',mode:'Boarding',desc:'Default messaging for Boarding mode'},
+    {type:'Wi-Fi INOP Update',mode:'Departure',desc:'Ship-level Wi-Fi status rule update'},
+    {type:'Ad-hoc Event Screen',mode:'Idle',desc:'Special event or station-specific request'},
+    {type:'Local Clock Update',mode:'Idle',desc:'Airport-specific local clock image update'},
+];
+
+const AIRPORTS=['ATL','MSP','DTW','SLC','SEA','LAX','JFK','BOS','LGA','MCO','SFO','MIA'];
+
+// ===== GAME STATE =====
+const C=document.getElementById('game'),X=C.getContext('2d');
+const W=720,H=540;
+let G={};
+
+function initGame(){
+    G={run:false,over:false,score:0,level:1,errors:0,maxErrors:3,
+       timer:90,timerFrame:0,
+       // Current ticket
+       ticket:null,ticketPhase:'steps', // 'steps' or 'gotcha'
+       stepIndex:0, // which step player is selecting
+       stepsCompleted:0,
+       // Gotcha challenge
+       gotcha:null,gotchaChoice:null,
+       // Step selection highlight
+       selectedStep:0,
+       // Shuffled display order
+       shuffledOrder:[],
+       // Completed tickets count
+       ticketsCompleted:0,ticketsNeeded:3,
+       // Animation
+       feedbackMsg:'',feedbackTimer:0,feedbackColor:'#0f0',
+       // Level announcement
+       levelAnnounce:90,
+       // Particles
+       particles:[],
+    };
+    spawnTicket();
+    updUI();
+}
+
+function spawnTicket(){
+    const rt=REQUEST_TYPES[Math.floor(Math.random()*REQUEST_TYPES.length)];
+    const airport=AIRPORTS[Math.floor(Math.random()*AIRPORTS.length)];
+    const dest=AIRPORTS[Math.floor(Math.random()*AIRPORTS.length)];
+    G.ticket={...rt,airport,dest:dest===airport?'BOS':dest,flight:'DL'+Math.floor(1000+Math.random()*9000)};
+    G.ticketPhase='steps';
+    G.stepsCompleted=0;
+    G.selectedStep=-1;
+    G.gotcha=null;
+    G.gotchaChoice=null;
+    // Shuffle display positions
+    G.shuffledOrder=[0,1,2,3,4,5,6,7,8,9];
+    for(let i=9;i>0;i--){const j=Math.floor(Math.random()*(i+1));[G.shuffledOrder[i],G.shuffledOrder[j]]=[G.shuffledOrder[j],G.shuffledOrder[i]];}
+}
+
+function updUI(){
+    document.getElementById('score').textContent=G.score;
+    document.getElementById('level').textContent=G.level;
+    document.getElementById('timer').textContent=Math.max(0,Math.ceil(G.timer));
+    document.getElementById('errors').textContent=G.errors+'/'+G.maxErrors;
+}
+
+function showFeedback(msg,color,dur){
+    G.feedbackMsg=msg;G.feedbackColor=color||'#0f0';G.feedbackTimer=dur||60;
+}
+
+function addParticles(x,y,color,count){
+    for(let i=0;i<count;i++){
+        G.particles.push({x,y,vx:(Math.random()-0.5)*4,vy:(Math.random()-0.5)*4,life:30+Math.random()*20,color});
+    }
+}
+
+// ===== STEP SELECTION =====
+function confirmStep(){
+    if(!G.run||G.over||G.ticketPhase!=='steps')return;
+    const actualStepAtSlot=G.shuffledOrder[G.selectedStep];
+    if(actualStepAtSlot===G.stepsCompleted){
+        // Correct step
+        G.stepsCompleted++;
+        G.score+=10*G.level;
+        addParticles(360,300,'#00ff88',8);
+        if(G.stepsCompleted>=10){
+            // All steps done — gotcha challenge
+            triggerGotcha();
+        }
+        updUI();
+    } else {
+        // Wrong step
+        G.errors++;
+        showFeedback('WRONG ORDER! Next: '+STEPS[G.stepsCompleted].name,'#ff4444',90);
+        addParticles(360,300,'#ff4444',12);
+        if(G.errors>=G.maxErrors){gameOver();}
+        updUI();
+    }
+}
+
+function triggerGotcha(){
+    // Pick a gotcha scenario
+    const g=GOTCHAS[Math.floor(Math.random()*GOTCHAS.length)];
+    G.gotcha=g;
+    G.gotchaChoice=null;
+    G.ticketPhase='gotcha';
+}
+
+function answerGotcha(choice){
+    if(!G.run||G.over||G.ticketPhase!=='gotcha'||!G.gotcha)return;
+    const correct=(choice===G.gotcha.answer);
+    if(correct){
+        G.score+=50*G.level;
+        showFeedback('CORRECT! '+G.gotcha.explain,'#00ff88',120);
+        addParticles(360,270,'#ffcc00',15);
+        completeTicket();
+    } else {
+        G.errors++;
+        showFeedback('WRONG! '+G.gotcha.explain,'#ff4444',120);
+        addParticles(360,270,'#ff4444',12);
+        if(G.errors>=G.maxErrors){gameOver();}
+        else{completeTicket();}
+    }
+    updUI();
+}
+
+function completeTicket(){
+    G.ticketsCompleted++;
+    if(G.ticketsCompleted>=G.ticketsNeeded){
+        // Level up
+        G.level++;
+        G.ticketsCompleted=0;
+        G.ticketsNeeded=Math.min(3+G.level,8);
+        G.timer+=30; // bonus time
+        G.levelAnnounce=90;
+        showFeedback('LEVEL '+G.level+'!','#ffcc00',90);
+    }
+    spawnTicket();
+}
+
+function gameOver(){
+    G.over=true;
+    G.run=false;
+}
+
+// ===== MOBILE CONTROLS =====
+function mobileSelect(dir){
+    if(!G.run||G.over)return;
+    if(G.ticketPhase==='steps'){
+        G.selectedStep=Math.max(0,Math.min(9,G.selectedStep+dir));
+    }
+}
+function mobileConfirm(){
+    if(G.ticketPhase==='steps')confirmStep();
+    else if(G.ticketPhase==='gotcha')answerGotcha('ok');
+}
+function mobileSkipGotcha(){
+    if(G.ticketPhase==='gotcha')answerGotcha('flag');
+}
+
+// ===== UPDATE =====
+function update(){
+    if(!G.run||G.over)return;
+    if(G.levelAnnounce>0){G.levelAnnounce--;return;}
+    // Timer
+    G.timerFrame++;
+    if(G.timerFrame>=60){G.timerFrame=0;G.timer--;updUI();}
+    if(G.timer<=0){gameOver();}
+    // Feedback timer
+    if(G.feedbackTimer>0)G.feedbackTimer--;
+    // Particles
+    for(let i=G.particles.length-1;i>=0;i--){
+        const p=G.particles[i];
+        p.x+=p.vx;p.y+=p.vy;p.life--;
+        if(p.life<=0)G.particles.splice(i,1);
+    }
+}
+
+// ===== DRAW =====
+function draw(){
+    X.fillStyle='#12122a';X.fillRect(0,0,W,H);
+
+    // Delta red accent line at top
+    X.fillStyle='#c8102e';X.fillRect(0,0,W,3);
+
+    if(!G.run&&!G.over)return;
+
+    // Level announcement
+    if(G.levelAnnounce>0){
+        X.fillStyle='rgba(0,0,0,0.7)';X.fillRect(0,0,W,H);
+        X.fillStyle='#c8102e';X.font='bold 48px Segoe UI,Arial';X.textAlign='center';
+        X.fillText('LEVEL '+G.level,W/2,H/2-10);
+        X.fillStyle='#ffcc00';X.font='bold 18px Segoe UI,Arial';
+        X.fillText(G.ticketsNeeded+' tickets to complete',W/2,H/2+30);
+        X.textAlign='left';
+        return;
+    }
+
+    drawTicketPanel();
+    drawStepTracker();
+
+    if(G.ticketPhase==='gotcha')drawGotcha();
+
+    drawParticles();
+    drawFeedback();
+    drawGameOver();
+}
+
+function drawTicketPanel(){
+    const t=G.ticket;if(!t)return;
+    // Ticket card — top area
+    const tx=20,ty=10,tw=W-40,th=100;
+    // Card background
+    X.fillStyle='#1e1e3a';
+    X.beginPath();
+    roundRect(X,tx,ty,tw,th,8);
+    X.fill();
+    X.strokeStyle='#c8102e';X.lineWidth=2;
+    X.beginPath();roundRect(X,tx,ty,tw,th,8);X.stroke();
+
+    // Ticket type badge
+    X.fillStyle='#c8102e';
+    X.beginPath();roundRect(X,tx+12,ty+12,180,28,4);X.fill();
+    X.fillStyle='#fff';X.font='bold 13px Segoe UI,Arial';X.textAlign='left';
+    X.fillText('📋 '+t.type,tx+20,ty+31);
+
+    // Flight info
+    X.fillStyle='#aaa';X.font='12px Segoe UI,Arial';
+    X.fillText(t.flight+' • '+t.airport+' → '+t.dest+' • '+t.mode+' Mode',tx+200,ty+31);
+
+    // Description
+    X.fillStyle='#ccc';X.font='13px Segoe UI,Arial';
+    X.fillText(t.desc,tx+20,ty+60);
+
+    // Progress
+    const pct=G.stepsCompleted/10;
+    X.fillStyle='#2a2a4a';X.fillRect(tx+20,ty+75,tw-40,12);
+    X.fillStyle=pct>=1?'#00cc66':'#c8102e';X.fillRect(tx+20,ty+75,(tw-40)*pct,12);
+    X.fillStyle='#fff';X.font='bold 10px Segoe UI,Arial';
+    X.fillText(Math.floor(pct*100)+'%',tx+tw/2-10,ty+85);
+
+    // Tickets completed this level
+    X.fillStyle='#666';X.font='11px Segoe UI,Arial';
+    X.fillText('Tickets: '+G.ticketsCompleted+'/'+G.ticketsNeeded,tx+tw-120,ty+85);
+}
+
+function drawStepTracker(){
+    if(G.ticketPhase!=='steps')return;
+    const startY=125,stepH=38,stepW=340,gap=3;
+    const col1X=15,col2X=W/2+5;
+
+    for(let slot=0;slot<10;slot++){
+        const i=G.shuffledOrder[slot]; // actual step id at this display slot
+        const col=slot<5?0:1;
+        const row=slot<5?slot:slot-5;
+        const sx=col===0?col1X:col2X;
+        const sy=startY+row*(stepH+gap);
+        const s=STEPS[i];
+        const completed=i<G.stepsCompleted;
+        const selected=slot===G.selectedStep;
+
+        // Background
+        X.fillStyle=completed?'#1a3a2a':selected?'#2a2a5a':'#1a1a2e';
+        X.beginPath();roundRect(X,sx,sy,stepW,stepH,5);X.fill();
+
+        // Border
+        X.strokeStyle=completed?'#00cc66':selected?'#ffcc00':'#333';
+        X.lineWidth=selected?2.5:1.5;
+        X.beginPath();roundRect(X,sx,sy,stepW,stepH,5);X.stroke();
+
+        // Icon + name (no number)
+        X.fillStyle=completed?'#00cc66':selected?'#ffcc00':'#ccc';X.font='bold 13px Segoe UI,Arial';X.textAlign='left';
+        X.fillText(s.icon+' '+s.name,sx+12,sy+16);
+
+        // Description
+        X.fillStyle=completed?'#4a8a5a':'#777';X.font='11px Segoe UI,Arial';
+        X.fillText(s.desc.substring(0,42),sx+12,sy+32);
+
+        // Checkmark
+        if(completed){
+            X.fillStyle='#00cc66';X.font='bold 18px Segoe UI,Arial';
+            X.fillText('✓',sx+stepW-25,sy+25);
+        }
+    }
+
+    // Instructions
+    X.fillStyle='#555';X.font='12px Segoe UI,Arial';X.textAlign='center';
+    X.fillText('Click the correct next step, or use ↑↓ + Enter',W/2,H-20);
+    X.textAlign='left';
+}
+
+function drawGotcha(){
+    // Overlay
+    X.fillStyle='rgba(0,0,0,0.5)';X.fillRect(0,120,W,H-140);
+
+    const g=G.gotcha;if(!g)return;
+    const cx=W/2,cy=H/2-20;
+
+    // Card
+    X.fillStyle='#1e1e3a';
+    X.beginPath();roundRect(X,60,cy-80,W-120,200,10);X.fill();
+    X.strokeStyle='#ffcc00';X.lineWidth=2;
+    X.beginPath();roundRect(X,60,cy-80,W-120,200,10);X.stroke();
+
+    // Title
+    X.fillStyle='#ffcc00';X.font='bold 16px Segoe UI,Arial';X.textAlign='center';
+    X.fillText('⚠ QA CHECK',cx,cy-55);
+
+    // Scenario text — word wrap
+    X.fillStyle='#eee';X.font='14px Segoe UI,Arial';
+    wrapText(X,g.text,cx,cy-25,W-160,20);
+
+    // Buttons
+    const btnW=180,btnH=44,btnY=cy+50;
+    // OK button
+    X.fillStyle='#1a4a2a';
+    X.beginPath();roundRect(X,cx-btnW-10,btnY,btnW,btnH,6);X.fill();
+    X.strokeStyle='#00cc66';X.lineWidth=2;
+    X.beginPath();roundRect(X,cx-btnW-10,btnY,btnW,btnH,6);X.stroke();
+    X.fillStyle='#00cc66';X.font='bold 14px Segoe UI,Arial';
+    X.fillText('✓ Looks Good',cx-btnW/2-10,btnY+28);
+
+    // Flag button
+    X.fillStyle='#4a1a1a';
+    X.beginPath();roundRect(X,cx+10,btnY,btnW,btnH,6);X.fill();
+    X.strokeStyle='#ff4444';X.lineWidth=2;
+    X.beginPath();roundRect(X,cx+10,btnY,btnW,btnH,6);X.stroke();
+    X.fillStyle='#ff4444';X.font='bold 14px Segoe UI,Arial';
+    X.fillText('⚠ Flag Issue',cx+btnW/2+10,btnY+28);
+
+    X.textAlign='left';
+
+    // Keyboard hint
+    X.fillStyle='#555';X.font='11px Segoe UI,Arial';X.textAlign='center';
+    X.fillText('Press A = Looks Good  |  Press F = Flag Issue',cx,btnY+btnH+20);
+    X.textAlign='left';
+}
+
+function drawParticles(){
+    for(const p of G.particles){
+        X.globalAlpha=p.life/50;
+        X.fillStyle=p.color;
+        X.fillRect(p.x-2,p.y-2,4,4);
+    }
+    X.globalAlpha=1;
+}
+
+function drawFeedback(){
+    if(G.feedbackTimer<=0)return;
+    const alpha=Math.min(1,G.feedbackTimer/30);
+    X.globalAlpha=alpha;
+    X.fillStyle='rgba(0,0,0,0.6)';X.fillRect(0,H/2-30,W,50);
+    X.fillStyle=G.feedbackColor;X.font='bold 18px Segoe UI,Arial';X.textAlign='center';
+    X.fillText(G.feedbackMsg,W/2,H/2+2);
+    X.textAlign='left';
+    X.globalAlpha=1;
+}
+
+function drawGameOver(){
+    if(!G.over)return;
+    X.fillStyle='rgba(0,0,0,0.8)';X.fillRect(0,0,W,H);
+    X.fillStyle='#c8102e';X.font='bold 42px Segoe UI,Arial';X.textAlign='center';
+    X.fillText('SHIFT OVER',W/2,H/2-50);
+    X.fillStyle='#fff';X.font='bold 20px Segoe UI,Arial';
+    X.fillText('Score: '+G.score,W/2,H/2);
+    X.fillText('Level: '+G.level,W/2,H/2+30);
+    X.fillText('Tickets Processed: '+(G.level-1)*3+G.ticketsCompleted,W/2,H/2+60);
+    X.fillStyle='#aaa';X.font='16px Segoe UI,Arial';
+    X.fillText('Click or press R to try again',W/2,H/2+100);
+    X.textAlign='left';
+}
+
+// ===== HELPERS =====
+function roundRect(ctx,x,y,w,h,r){
+    ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+    ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+    ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);
+}
+
+function wrapText(ctx,text,x,y,maxW,lineH){
+    const words=text.split(' ');let line='';
+    for(const w of words){
+        const test=line+w+' ';
+        if(ctx.measureText(test).width>maxW&&line!==''){
+            ctx.fillText(line.trim(),x,y);y+=lineH;line=w+' ';
+        } else line=test;
+    }
+    ctx.fillText(line.trim(),x,y);
+}
+
+// ===== INPUT =====
+document.addEventListener('keydown',e=>{
+    if(!G.run&&!G.over&&e.key!==' ')return;
+    if(e.key==='ArrowUp'||e.key==='ArrowLeft'){e.preventDefault();
+        if(G.ticketPhase==='steps')G.selectedStep=Math.max(0,G.selectedStep-1);}
+    if(e.key==='ArrowDown'||e.key==='ArrowRight'){e.preventDefault();
+        if(G.ticketPhase==='steps')G.selectedStep=Math.min(9,G.selectedStep+1);}
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();
+        if(G.ticketPhase==='steps')confirmStep();}
+    if(e.key==='a'||e.key==='A'){if(G.ticketPhase==='gotcha')answerGotcha('ok');}
+    if(e.key==='f'||e.key==='F'){if(G.ticketPhase==='gotcha')answerGotcha('flag');}
+    if(e.key==='r'||e.key==='R'){if(G.over){initGame();G.run=true;SS.classList.add('hidden');}}
+});
+
+// Click handling on canvas
+C.addEventListener('click',e=>{
+    if(G.over){initGame();G.run=true;SS.classList.add('hidden');return;}
+    const rect=C.getBoundingClientRect();
+    const scaleX=W/rect.width,scaleY=H/rect.height;
+    const mx=(e.clientX-rect.left)*scaleX;
+    const my=(e.clientY-rect.top)*scaleY;
+
+    if(G.ticketPhase==='steps'){
+        // Check if clicked on a step
+        const startY=125,stepH=38,stepW=340,gap=3;
+        const col1X=15,col2X=W/2+5;
+        for(let slot=0;slot<10;slot++){
+            const col=slot<5?0:1;const row=slot<5?slot:slot-5;
+            const sx=col===0?col1X:col2X;
+            const sy=startY+row*(stepH+gap);
+            if(mx>=sx&&mx<=sx+stepW&&my>=sy&&my<=sy+stepH){
+                G.selectedStep=slot;
+                confirmStep();
+                return;
+            }
+        }
+    }
+    if(G.ticketPhase==='gotcha'){
+        const cx=W/2,cy=H/2-20,btnW=180,btnH=44,btnY=cy+50;
+        if(mx>=cx-btnW-10&&mx<=cx-10&&my>=btnY&&my<=btnY+btnH){answerGotcha('ok');}
+        if(mx>=cx+10&&mx<=cx+btnW+10&&my>=btnY&&my<=btnY+btnH){answerGotcha('flag');}
+    }
+});
+
+// ===== GAME LOOP =====
+function gameLoop(){update();draw();requestAnimationFrame(gameLoop);}
+const SS=document.getElementById('start-screen');
+function go(){if(!G.run&&!G.over){G.run=true;SS.classList.add('hidden');}}
+SS.addEventListener('click',go);
+SS.addEventListener('touchstart',e=>{e.preventDefault();go();},{passive:false});
+
+initGame();
+gameLoop();
+</script>
+</html>
